@@ -1,0 +1,10 @@
+{
+  "name": "Trợ lý Lâm sàng & Dược lý Y khoa (CDSS) - Dr Xuân Hạnh",
+  "short_name": "CDSS Dr Hạnh",
+  "description": "Ứng dụng hỗ trợ chẩn đoán, tra cứu dược lý và phác đồ điều trị đa chuyên khoa",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#0F4C81",
+  "orientation": "any"
+}
