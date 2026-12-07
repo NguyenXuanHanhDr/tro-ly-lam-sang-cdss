@@ -29,6 +29,8 @@ document.addEventListener('DOMContentLoaded', () => {
   renderSavedCases();
   initDropZone('consultDropZone', 'consult');
   initDropZone('lookupDropZone', 'lookup');
+  initIosPasteBox('consultIosPasteBox', 'consult');
+  initIosPasteBox('lookupIosPasteBox', 'lookup');
   initGlobalPasteHandler();
 });
 
@@ -122,20 +124,90 @@ function renderGroundingSources(containerId, sources, elapsedSec, usedWebSearch)
     </div>`;
 }
 
-// Quản lý ảnh đính kèm (Dán Ctrl+V, Kéo thả, Chọn file, Chụp ảnh)
+// Quản lý ảnh đính kèm (iPhone / Android / Windows: Ctrl+V, Chạm giữ Dán, Kéo thả, Chọn file, Chụp ảnh)
+function isLikelyImageFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith('image/')) return true;
+  const name = String(file.name || '').toLowerCase();
+  return /\.(jpe?g|png|webp|gif|heic|heif|bmp|avif)$/.test(name);
+}
+
+function guessMimeType(file) {
+  if (file.type && file.type.startsWith('image/')) return file.type;
+  const name = String(file.name || '').toLowerCase();
+  if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.webp')) return 'image/webp';
+  if (name.endsWith('.heic')) return 'image/heic';
+  if (name.endsWith('.heif')) return 'image/heif';
+  return 'image/jpeg';
+}
+
+function extractClipboardImages(clipboardData) {
+  const files = [];
+  if (clipboardData?.items) {
+    for (const item of clipboardData.items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+  }
+  if (!files.length && clipboardData?.files?.length) {
+    for (const f of clipboardData.files) {
+      if (isLikelyImageFile(f)) files.push(f);
+    }
+  }
+  return files;
+}
+
+async function handleIosPasteBoxContent(box, target) {
+  const imgs = Array.from(box.querySelectorAll('img'));
+  const files = [];
+  for (const imgEl of imgs) {
+    const src = imgEl.getAttribute('src') || '';
+    if (src.startsWith('data:image/') || src.startsWith('blob:')) {
+      try {
+        const res = await fetch(src);
+        const blob = await res.blob();
+        files.push(new File([blob], `iphone-dan-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' }));
+      } catch {
+        // ignore
+      }
+    }
+  }
+  box.innerHTML = '';
+  if (files.length) {
+    await handleImageFiles(files, target);
+  }
+}
+
+function initIosPasteBox(boxId, target) {
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  box.addEventListener('paste', (e) => {
+    const files = extractClipboardImages(e.clipboardData);
+    if (files.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      box.innerHTML = '';
+      handleImageFiles(files, target);
+    } else {
+      setTimeout(() => handleIosPasteBoxContent(box, target), 60);
+    }
+  });
+  box.addEventListener('input', () => {
+    if (box.querySelector('img')) {
+      handleIosPasteBoxContent(box, target);
+    } else if (box.textContent.trim()) {
+      box.innerHTML = '';
+    }
+  });
+}
+
 function initGlobalPasteHandler() {
   document.addEventListener('paste', (event) => {
     if (activeTab !== 'consult' && activeTab !== 'lookup') return;
-    const items = event.clipboardData?.items;
-    if (!items || !items.length) return;
-
-    const imageFiles = [];
-    for (const item of items) {
-      if (item.type && item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        if (file) imageFiles.push(file);
-      }
-    }
+    const imageFiles = extractClipboardImages(event.clipboardData);
     if (imageFiles.length > 0) {
       event.preventDefault();
       handleImageFiles(imageFiles, activeTab);
@@ -194,64 +266,81 @@ async function pasteImageFromClipboard(target) {
   }
 }
 
-function compressImageFile(file, maxDimension = 1280, quality = 0.8) {
+function readFileAsRawBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
-    reader.onload = (e) => {
-      const origDataUrl = e.target.result;
-      const img = new Image();
-      img.onload = () => {
-        let { width, height } = img;
-        if (width > maxDimension || height > maxDimension) {
-          if (width >= height) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
-          }
-        }
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-          const dataUrl = canvas.toDataURL('image/jpeg', quality);
-          const base64 = dataUrl.split(',')[1];
-          resolve({
-            mimeType: 'image/jpeg',
-            base64,
-            dataUrl,
-            sizeKB: Math.round((base64.length * 3) / 4 / 1024)
-          });
-        } catch {
-          const base64 = origDataUrl.split(',')[1];
-          resolve({
-            mimeType: file.type || 'image/jpeg',
-            base64,
-            dataUrl: origDataUrl,
-            sizeKB: Math.round((base64.length * 3) / 4 / 1024)
-          });
-        }
-      };
-      img.onerror = () => reject(new Error('Định dạng ảnh không hợp lệ.'));
-      img.src = origDataUrl;
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      if (!base64) {
+        reject(new Error('Dữ liệu ảnh trống.'));
+        return;
+      }
+      resolve({
+        mimeType: guessMimeType(file),
+        base64,
+        dataUrl,
+        sizeKB: Math.round((base64.length * 3) / 4 / 1024)
+      });
     };
     reader.readAsDataURL(file);
+  });
+}
+
+function compressImageFile(file, maxDimension = 1280, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > maxDimension || height > maxDimension) {
+        if (width >= height) {
+          height = Math.round((height * maxDimension) / width);
+          width = maxDimension;
+        } else {
+          width = Math.round((width * maxDimension) / height);
+          height = maxDimension;
+        }
+      }
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        URL.revokeObjectURL(objectUrl);
+        const base64 = dataUrl.split(',')[1];
+        resolve({
+          mimeType: 'image/jpeg',
+          base64,
+          dataUrl,
+          sizeKB: Math.round((base64.length * 3) / 4 / 1024)
+        });
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        readFileAsRawBase64(file).then(resolve).catch(reject);
+      }
+    };
+    img.onerror = () => {
+      // Hỗ trợ iPhone HEIC/HEIF: gửi trực tiếp dữ liệu ảnh gốc (Gemini hỗ trợ HEIC/HEIF)
+      URL.revokeObjectURL(objectUrl);
+      readFileAsRawBase64(file).then(resolve).catch(reject);
+    };
+    img.src = objectUrl;
   });
 }
 
 async function handleImageFiles(fileList, target) {
   const max = MAX_IMAGES[target] || 3;
   const current = attachedImages[target];
-  const validFiles = Array.from(fileList).filter((f) => f.type && f.type.startsWith('image/'));
+  const validFiles = Array.from(fileList || []).filter(isLikelyImageFile);
 
   if (!validFiles.length) {
-    alert('Vui lòng chọn đúng tệp hình ảnh (JPG, PNG, WebP...).');
+    alert('Vui lòng chọn đúng tệp hình ảnh (JPG, PNG, HEIC, WebP...).');
     return;
   }
 
@@ -320,12 +409,144 @@ function renderImagePreviews(target) {
       : '');
 }
 
-// Quản lý API Key
+// Quản lý API Key & Tự động quét Model Gemini khả dụng (tự khắc phục lỗi Gemini 2.5 đã ngừng hỗ trợ)
+function cleanApiKey(raw) {
+  return String(raw || '').replace(/\s+/g, '').trim();
+}
+
+function isLegacyRetiredModel(id) {
+  return /^gemini-(1\.0|1\.5|2\.0|2\.5)-/i.test(String(id || ''));
+}
+
+function getSelectedModel() {
+  const saved = localStorage.getItem('cdss_gemini_model');
+  if (!saved || isLegacyRetiredModel(saved)) {
+    if (saved && isLegacyRetiredModel(saved)) {
+      localStorage.setItem('cdss_gemini_model', 'auto');
+      localStorage.removeItem('cdss_resolved_model');
+    }
+    return 'auto';
+  }
+  return saved;
+}
+
+function getCachedDiscoveredModels() {
+  try {
+    const list = JSON.parse(localStorage.getItem('cdss_discovered_models') || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function rankGeminiModel(id) {
+  const lower = String(id || '').toLowerCase();
+  let score = 0;
+  if (lower === 'gemini-flash-latest') score += 120;
+  else if (lower.includes('flash') && !lower.includes('lite') && !lower.includes('exp') && !lower.includes('preview')) score += 110;
+  else if (lower.includes('flash') && !lower.includes('lite')) score += 95;
+  else if (lower.includes('hydrogen')) score += 92;
+  else if (lower.includes('flash-lite')) score += 85;
+  else if (lower === 'gemini-pro-latest') score += 75;
+  else if (lower.includes('pro') && !lower.includes('exp') && !lower.includes('preview')) score += 70;
+  else if (lower.includes('carbon') || lower.includes('neon') || lower.includes('argon')) score += 68;
+  else score += 50;
+
+  const verMatch = lower.match(/gemini-(\d+)(?:\.(\d+))?/);
+  if (verMatch) {
+    score += (parseInt(verMatch[1], 10) || 0) * 10 + (parseInt(verMatch[2] || '0', 10) || 0);
+  }
+  if (isLegacyRetiredModel(lower)) score -= 220;
+  if (lower.includes('exp')) score -= 18;
+  if (lower.includes('preview')) score -= 6;
+  return score;
+}
+
+async function fetchAvailableGeminiModels(apiKey) {
+  const key = cleanApiKey(apiKey);
+  if (!key) throw new Error('Bạn chưa nhập Gemini API Key.');
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error?.message || `Không thể tải danh sách mô hình (${res.status}).`);
+  }
+  const excludeRe = /(embedding|imagen|veo|tts|audio|image|live|robotics|computer-use|aqa|bisection|learnlm|gemma)/i;
+  const models = (data.models || [])
+    .filter((m) => {
+      const id = (m.name || '').replace(/^models\//, '');
+      const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+      return id.startsWith('gemini-') && methods.includes('generateContent') && !excludeRe.test(id);
+    })
+    .map((m) => ({
+      id: (m.name || '').replace(/^models\//, ''),
+      displayName: m.displayName || ''
+    }))
+    .sort((a, b) => rankGeminiModel(b.id) - rankGeminiModel(a.id));
+
+  if (models.length) {
+    localStorage.setItem('cdss_discovered_models', JSON.stringify(models));
+  }
+  return models;
+}
+
+function populateModelSelect(models = [], selectedValue = null) {
+  const sel = document.getElementById('modelSelect');
+  if (!sel) return;
+  const targetVal = selectedValue !== null ? selectedValue : getSelectedModel();
+  const options = [{ id: 'auto', label: '✨ Tự động chọn mô hình Gemini mới nhất (Khuyên dùng)' }];
+  if (models.length) {
+    models.forEach((m) => {
+      options.push({
+        id: m.id,
+        label: m.displayName && m.displayName !== m.id ? `${m.id} — ${m.displayName}` : m.id
+      });
+    });
+  } else {
+    options.push(
+      { id: 'gemini-flash-latest', label: 'gemini-flash-latest (Bản Flash mới nhất)' },
+      { id: 'gemini-pro-latest', label: 'gemini-pro-latest (Bản Pro chuyên sâu)' }
+    );
+  }
+  sel.innerHTML = options.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.label)}</option>`).join('');
+  sel.value = options.some((o) => o.id === targetVal) ? targetVal : 'auto';
+}
+
+async function refreshAvailableModels() {
+  const key = cleanApiKey(document.getElementById('apiKeyInput').value);
+  const hint = document.getElementById('modelStatusHint');
+  const btn = document.getElementById('btnRefreshModels');
+  if (!key) {
+    alert('Vui lòng dán Gemini API Key vào ô phía trên trước khi quét Model!');
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Đang quét...';
+  }
+  try {
+    const models = await fetchAvailableGeminiModels(key);
+    populateModelSelect(models, 'auto');
+    if (hint) {
+      hint.textContent = models.length
+        ? `✅ Đã tìm thấy ${models.length} mô hình khả dụng (ưu tiên dùng: ${models[0].id}). Hãy bấm "Lưu cấu hình".`
+        : '⚠️ Không tìm thấy mô hình tạo văn bản nào trên API Key này.';
+    }
+  } catch (err) {
+    if (hint) hint.textContent = `❌ ${err.message}`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔄 Quét Model từ Key';
+    }
+  }
+}
+
 function updateApiBadge() {
-  const key = localStorage.getItem('cdss_gemini_api_key');
+  const key = cleanApiKey(localStorage.getItem('cdss_gemini_api_key'));
   const badge = document.getElementById('apiStatusBadge');
-  if (key && key.trim().length > 10) {
-    badge.textContent = '✓ Đã kết nối API';
+  if (key && key.length > 10) {
+    const active = localStorage.getItem('cdss_resolved_model');
+    badge.textContent = active ? `✓ API (${active})` : '✓ Đã kết nối API';
     badge.className = 'text-xs px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40';
   } else {
     badge.textContent = 'Chưa có API Key';
@@ -334,8 +555,8 @@ function updateApiBadge() {
 }
 
 function openApiModal() {
-  document.getElementById('apiKeyInput').value = localStorage.getItem('cdss_gemini_api_key') || '';
-  document.getElementById('modelSelect').value = localStorage.getItem('cdss_gemini_model') || 'gemini-2.5-flash';
+  document.getElementById('apiKeyInput').value = cleanApiKey(localStorage.getItem('cdss_gemini_api_key'));
+  populateModelSelect(getCachedDiscoveredModels(), getSelectedModel());
   const speedEl = document.getElementById('speedModeSelect');
   if (speedEl) speedEl.value = localStorage.getItem('cdss_speed_mode') || 'fast';
   const modal = document.getElementById('apiModal');
@@ -349,9 +570,9 @@ function closeApiModal() {
   modal.classList.remove('flex');
 }
 
-function saveApiSettings() {
-  const key = document.getElementById('apiKeyInput').value.trim();
-  const model = document.getElementById('modelSelect').value;
+async function saveApiSettings() {
+  const key = cleanApiKey(document.getElementById('apiKeyInput').value);
+  const model = document.getElementById('modelSelect').value || 'auto';
   const speedMode = document.getElementById('speedModeSelect')?.value || 'fast';
   if (!key) {
     alert('Vui lòng nhập mã Gemini API Key!');
@@ -360,6 +581,18 @@ function saveApiSettings() {
   localStorage.setItem('cdss_gemini_api_key', key);
   localStorage.setItem('cdss_gemini_model', model);
   localStorage.setItem('cdss_speed_mode', speedMode);
+  localStorage.removeItem('cdss_resolved_model');
+  if (navigator.onLine) {
+    try {
+      const models = await fetchAvailableGeminiModels(key);
+      populateModelSelect(models, model);
+      if (model === 'auto' && models[0]) {
+        localStorage.setItem('cdss_resolved_model', models[0].id);
+      }
+    } catch {
+      // Sẽ tự động quét lại khi gửi yêu cầu đầu tiên
+    }
+  }
   updateApiBadge();
   closeApiModal();
 }
@@ -420,25 +653,25 @@ function clearConsultForm() {
 // Xây dựng thinkingBudget tối ưu để rút ngắn thời gian phản hồi từ vài phút xuống vài giây
 function buildGenerationConfig(model, maxOutputTokens, includeThinking = true) {
   const speedMode = localStorage.getItem('cdss_speed_mode') || 'fast';
+  const lower = String(model || '').toLowerCase();
   const config = {
     temperature: 0.2,
     maxOutputTokens
   };
 
-  if (includeThinking && model.includes('2.5')) {
-    if (model.includes('pro')) {
-      // Gemini 2.5 Pro yêu cầu thinkingBudget >= 128; giới hạn nhỏ giúp nhanh gấp nhiều lần
+  if (includeThinking && (lower.includes('2.5') || lower.includes('flash') || lower.includes('pro'))) {
+    if (lower.includes('pro')) {
       config.thinkingConfig = { thinkingBudget: speedMode === 'deep' ? 2048 : 512 };
     } else {
-      // Gemini 2.5 Flash / Flash-Lite: tắt thinkingBudget (0) ở chế độ nhanh -> phản hồi 2–8 giây
       config.thinkingConfig = { thinkingBudget: speedMode === 'deep' ? 1024 : 0 };
     }
   }
   return config;
 }
 
-// Hàm gọi Gemini API dạng Streaming SSE (Hiển thị trực tiếp từng dòng + Hỗ trợ Google Search Grounding)
-async function callGeminiAPIStream({
+async function requestSingleModelStream({
+  apiKey,
+  model,
   systemPrompt,
   userPrompt,
   images = [],
@@ -447,14 +680,6 @@ async function callGeminiAPIStream({
   signal,
   onChunk
 }) {
-  const apiKey = localStorage.getItem('cdss_gemini_api_key');
-  const model = localStorage.getItem('cdss_gemini_model') || 'gemini-2.5-flash';
-
-  if (!apiKey) {
-    openApiModal();
-    throw new Error('Bạn chưa nhập Gemini API Key. Vui lòng cài đặt API Key để sử dụng.');
-  }
-
   const parts = [{ text: userPrompt }];
   for (const img of images) {
     parts.push({
@@ -465,14 +690,16 @@ async function callGeminiAPIStream({
     });
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
-
   let enableSearch = Boolean(useSearch);
   let enableThinking = true;
+  let useStreaming = true;
   let response = null;
 
-  // Thử gọi API kèm cơ chế tự động hạ cấp (fallback) an toàn nếu model/khóa không hỗ trợ Search hoặc thinkingConfig
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const url = useStreaming
+      ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`
+      : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
     const body = {
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts }],
@@ -493,19 +720,49 @@ async function callGeminiAPIStream({
 
     const errData = await response.json().catch(() => ({}));
     const msg = errData.error?.message || '';
-    if (response.status === 400 && enableSearch && /search|tool|grounding/i.test(msg)) {
+    if (response.status === 400 && /API_KEY_INVALID|API key not valid/i.test(msg)) {
+      const err = new Error('Gemini API Key không hợp lệ. Vui lòng kiểm tra lại khóa tại Google AI Studio.');
+      err.status = 400;
+      err.isAuth = true;
+      throw err;
+    }
+    if (response.status === 400 && enableSearch) {
       enableSearch = false;
       continue;
     }
-    if (response.status === 400 && enableThinking && /thinking/i.test(msg)) {
+    if (response.status === 400 && enableThinking) {
       enableThinking = false;
       continue;
     }
-    throw new Error(msg || `Lỗi kết nối API (${response.status}). Kiểm tra lại API Key hoặc mạng.`);
+    if ((response.status === 400 || response.status === 405) && useStreaming) {
+      useStreaming = false;
+      continue;
+    }
+    const err = new Error(msg || `Lỗi kết nối API (${response.status})`);
+    err.status = response.status;
+    throw err;
   }
 
   if (!response || !response.ok) {
-    throw new Error('Không thể kết nối tới Gemini API. Vui lòng kiểm tra lại API Key hoặc đổi model trong Cài đặt.');
+    const err = new Error('Không thể nhận phản hồi từ mô hình Gemini.');
+    err.status = response?.status || 500;
+    throw err;
+  }
+
+  if (!useStreaming || !response.body || typeof response.body.getReader !== 'function') {
+    const data = await response.json();
+    const candidate = data?.candidates?.[0];
+    const text = (candidate?.content?.parts || [])
+      .filter((p) => p.text && !p.thought)
+      .map((p) => p.text)
+      .join('')
+      .trim();
+    const sources = (candidate?.groundingMetadata?.groundingChunks || [])
+      .filter((c) => c.web?.uri)
+      .map((c) => ({ uri: c.web.uri, title: c.web.title || c.web.uri }));
+    if (!text) throw new Error('Không nhận được phản hồi từ AI. Vui lòng thử lại.');
+    if (onChunk) onChunk(text);
+    return { text, sources, usedWebSearch: enableSearch };
   }
 
   const reader = response.body.getReader();
@@ -518,7 +775,6 @@ async function callGeminiAPIStream({
     if (!line.startsWith('data:')) return;
     const jsonStr = line.slice(5).trim();
     if (!jsonStr || jsonStr === '[DONE]') return;
-
     try {
       const parsed = JSON.parse(jsonStr);
       const candidate = parsed.candidates?.[0];
@@ -536,9 +792,7 @@ async function callGeminiAPIStream({
           sources.push({ uri: c.web.uri, title: c.web.title || c.web.uri });
         }
       }
-      if (added && onChunk) {
-        onChunk(fullText);
-      }
+      if (added && onChunk) onChunk(fullText);
     } catch {
       // Bỏ qua dòng SSE chưa hoàn chỉnh
     }
@@ -548,19 +802,14 @@ async function callGeminiAPIStream({
     const { value, done } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-
     const lines = buffer.split(/\r?\n/);
     buffer = lines.pop() || '';
-    for (const line of lines) {
-      processLine(line);
-    }
+    for (const line of lines) processLine(line);
   }
 
   buffer += decoder.decode();
   if (buffer.trim()) {
-    for (const line of buffer.split(/\r?\n/)) {
-      processLine(line);
-    }
+    for (const line of buffer.split(/\r?\n/)) processLine(line);
   }
 
   if (!fullText.trim()) {
@@ -568,6 +817,85 @@ async function callGeminiAPIStream({
   }
 
   return { text: fullText, sources, usedWebSearch: enableSearch };
+}
+
+// Hàm gọi Gemini API dạng Streaming SSE + Tự động dò & dự phòng Model mới nhất (không còn lỗi 2.5)
+async function callGeminiAPIStream({
+  systemPrompt,
+  userPrompt,
+  images = [],
+  maxOutputTokens = 2600,
+  useSearch = true,
+  signal,
+  onChunk
+}) {
+  const apiKey = cleanApiKey(localStorage.getItem('cdss_gemini_api_key'));
+  const requestedModel = getSelectedModel();
+
+  if (!apiKey) {
+    openApiModal();
+    throw new Error('Bạn chưa nhập Gemini API Key. Vui lòng cài đặt API Key để sử dụng.');
+  }
+
+  const candidates = [];
+  const addCandidate = (id) => {
+    if (id && id !== 'auto' && !candidates.includes(id)) candidates.push(id);
+  };
+
+  if (requestedModel !== 'auto' && !isLegacyRetiredModel(requestedModel)) {
+    addCandidate(requestedModel);
+  } else {
+    const lastWorking = localStorage.getItem('cdss_resolved_model');
+    if (lastWorking && !isLegacyRetiredModel(lastWorking)) addCandidate(lastWorking);
+  }
+
+  let discovered = null;
+  if (candidates.length === 0) {
+    discovered = await fetchAvailableGeminiModels(apiKey);
+    if (!discovered.length) {
+      throw new Error('Không tìm thấy mô hình Gemini nào khả dụng trên API Key này.');
+    }
+    populateModelSelect(discovered, requestedModel);
+    discovered.slice(0, 4).forEach((m) => addCandidate(m.id));
+  }
+
+  let lastErr = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    try {
+      const result = await requestSingleModelStream({
+        apiKey,
+        model,
+        systemPrompt,
+        userPrompt,
+        images,
+        maxOutputTokens,
+        useSearch,
+        signal,
+        onChunk
+      });
+      localStorage.setItem('cdss_resolved_model', model);
+      updateApiBadge();
+      return result;
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      lastErr = err;
+      if (err.isAuth || err.status === 401 || err.status === 403) {
+        throw err;
+      }
+      if (!discovered) {
+        try {
+          discovered = await fetchAvailableGeminiModels(apiKey);
+          populateModelSelect(discovered, 'auto');
+          discovered.slice(0, 5).forEach((m) => addCandidate(m.id));
+        } catch {
+          // giữ lỗi gốc
+        }
+      }
+    }
+  }
+
+  throw lastErr || new Error('Không thể kết nối với các mô hình Gemini. Hãy mở Cài đặt API Key và bấm "Quét Model từ Key".');
 }
 
 // Phân tích Ca bệnh (Tab 1)

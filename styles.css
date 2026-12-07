@@ -84,6 +84,43 @@
   background-color: #e0f2fe !important;
 }
 
+/* iOS Safari-safe file input (không dùng display:none để iPhone mở được Camera/Thư viện) */
+.ios-file-input {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0.001;
+  pointer-events: none;
+}
+
+/* Ô chạm giữ để Dán (Paste) ảnh trên iPhone Safari & PWA */
+.ios-paste-box {
+  min-height: 36px;
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.6rem;
+  border: 1px dashed #94a3b8;
+  background-color: rgba(255, 255, 255, 0.85);
+  color: #475569;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  text-align: center;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ios-paste-box:empty::before {
+  content: attr(data-placeholder);
+  color: #64748b;
+}
+
+.ios-paste-box:focus {
+  border-color: #0f4c81;
+  background-color: #ffffff;
+}
+
 .img-thumb-card {
   position: relative;
   border-radius: 0.5rem;

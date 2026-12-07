@@ -133,18 +133,19 @@
                 Bấm <strong>Ctrl + V</strong> để dán ảnh chụp màn hình/Zalo, kéo thả ảnh vào đây hoặc chọn từ máy:
               </p>
               <div class="flex flex-wrap justify-center gap-2">
-                <label class="bg-white hover:bg-sky-100 text-[#0F4C81] border border-sky-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
-                  🖼️ Chọn ảnh từ máy
-                  <input id="consultImageInput" type="file" accept="image/*" multiple class="hidden" onchange="handleImageFiles(this.files, 'consult'); this.value='';" />
+                <label for="consultImageInput" class="bg-white hover:bg-sky-100 text-[#0F4C81] border border-sky-300 text-xs md:text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer shadow-xs">
+                  🖼️ Chọn ảnh / Thư viện
                 </label>
-                <label class="bg-teal-600 hover:bg-teal-700 text-white text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
+                <input id="consultImageInput" type="file" accept="image/jpeg,image/png,image/webp,image/*" multiple class="ios-file-input" onchange="handleImageFiles(this.files, 'consult'); this.value='';" />
+                <label for="consultCameraInput" class="bg-teal-600 hover:bg-teal-700 text-white text-xs md:text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer shadow-xs">
                   📷 Chụp ảnh
-                  <input id="consultCameraInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageFiles(this.files, 'consult'); this.value='';" />
                 </label>
-                <button type="button" onclick="pasteImageFromClipboard('consult')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+                <input id="consultCameraInput" type="file" accept="image/*" capture="environment" class="ios-file-input" onchange="handleImageFiles(this.files, 'consult'); this.value='';" />
+                <button type="button" onclick="pasteImageFromClipboard('consult')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs md:text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer">
                   📋 Dán ảnh
                 </button>
               </div>
+              <div id="consultIosPasteBox" contenteditable="true" inputmode="none" data-placeholder="📱 Trên iPhone: Chạm giữ vào khung này → bấm Dán (Paste) để dán ảnh từ Zalo/Ảnh" class="ios-paste-box mt-2.5"></div>
               <div id="consultImagePreview" class="hidden mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-left"></div>
             </div>
           </div>
@@ -270,18 +271,19 @@
             <span class="text-xs text-slate-500">Tối đa 3 ảnh</span>
           </div>
           <div class="flex flex-wrap justify-center sm:justify-start gap-2">
-            <label class="bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
-              🖼️ Chọn ảnh
-              <input id="lookupImageInput" type="file" accept="image/*" multiple class="hidden" onchange="handleImageFiles(this.files, 'lookup'); this.value='';" />
+            <label for="lookupImageInput" class="bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 text-xs md:text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer shadow-xs">
+              🖼️ Chọn ảnh / Thư viện
             </label>
-            <label class="bg-teal-600 hover:bg-teal-700 text-white text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
+            <input id="lookupImageInput" type="file" accept="image/jpeg,image/png,image/webp,image/*" multiple class="ios-file-input" onchange="handleImageFiles(this.files, 'lookup'); this.value='';" />
+            <label for="lookupCameraInput" class="bg-teal-600 hover:bg-teal-700 text-white text-xs md:text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer shadow-xs">
               📷 Chụp vỉ / đơn thuốc
-              <input id="lookupCameraInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageFiles(this.files, 'lookup'); this.value='';" />
             </label>
-            <button type="button" onclick="pasteImageFromClipboard('lookup')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
-              📋 Dán ảnh từ bộ nhớ tạm
+            <input id="lookupCameraInput" type="file" accept="image/*" capture="environment" class="ios-file-input" onchange="handleImageFiles(this.files, 'lookup'); this.value='';" />
+            <button type="button" onclick="pasteImageFromClipboard('lookup')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs md:text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer">
+              📋 Dán ảnh
             </button>
           </div>
+          <div id="lookupIosPasteBox" contenteditable="true" inputmode="none" data-placeholder="📱 Trên iPhone: Chạm giữ vào khung này → bấm Dán để dán ảnh vỉ/đơn thuốc" class="ios-paste-box mt-2.5"></div>
           <div id="lookupImagePreview" class="hidden mt-3 grid grid-cols-2 sm:grid-cols-3 gap-2 text-left"></div>
         </div>
       </div>
@@ -427,12 +429,18 @@
         <input id="apiKeyInput" type="password" placeholder="AIzaSy..." class="w-full border border-slate-300 rounded-lg px-3 py-2.5 focus:outline-none focus:border-[#0F4C81]" />
       </div>
       <div>
-        <label for="modelSelect" class="block text-sm font-semibold mb-1">Chọn phiên bản AI (Model):</label>
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <label for="modelSelect" class="block text-sm font-semibold">Chọn phiên bản AI (Model):</label>
+          <button type="button" id="btnRefreshModels" onclick="refreshAvailableModels()" class="text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1 rounded-lg cursor-pointer">
+            🔄 Quét Model từ Key
+          </button>
+        </div>
         <select id="modelSelect" class="w-full border border-slate-300 rounded-lg px-3 py-2">
-          <option value="gemini-2.5-flash">Gemini 2.5 Flash (Nhanh 3–10 giây, chuẩn xác — Khuyên dùng)</option>
-          <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash-Lite (Siêu tốc 2–5 giây cho tra cứu nhanh)</option>
-          <option value="gemini-2.5-pro">Gemini 2.5 Pro (Biện luận chuyên sâu ca bệnh phức tạp)</option>
+          <option value="auto">✨ Tự động chọn mô hình Gemini mới nhất (Khuyên dùng)</option>
+          <option value="gemini-flash-latest">gemini-flash-latest (Bản Flash mới nhất)</option>
+          <option value="gemini-pro-latest">gemini-pro-latest (Bản Pro chuyên sâu)</option>
         </select>
+        <p id="modelStatusHint" class="text-xs text-slate-500 mt-1">Tự động nhận diện các mô hình Gemini đang hoạt động cho API Key của bạn (không bị lỗi bản cũ 2.5).</p>
       </div>
       <div>
         <label for="speedModeSelect" class="block text-sm font-semibold mb-1">Chế độ tốc độ xử lý:</label>
