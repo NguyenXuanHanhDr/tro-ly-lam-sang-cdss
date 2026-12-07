@@ -11,6 +11,8 @@ let activeTab = 'consult';
 
 const MAX_IMAGES = { consult: 4, lookup: 3 };
 const attachedImages = { consult: [], lookup: [] };
+const activeControllers = { consult: null, lookup: null };
+const activeTimers = { consult: null, lookup: null };
 
 function escapeHtml(str) {
   return String(str)
@@ -23,11 +25,102 @@ function escapeHtml(str) {
 
 document.addEventListener('DOMContentLoaded', () => {
   updateApiBadge();
+  loadLiveGuidelinePref();
   renderSavedCases();
   initDropZone('consultDropZone', 'consult');
   initDropZone('lookupDropZone', 'lookup');
   initGlobalPasteHandler();
 });
+
+function loadLiveGuidelinePref() {
+  const saved = localStorage.getItem('cdss_live_guidelines');
+  const toggle = document.getElementById('liveGuidelineToggle');
+  if (toggle) {
+    toggle.checked = saved === null ? true : saved === 'true';
+  }
+}
+
+function saveLiveGuidelinePref() {
+  const toggle = document.getElementById('liveGuidelineToggle');
+  if (toggle) {
+    localStorage.setItem('cdss_live_guidelines', toggle.checked ? 'true' : 'false');
+  }
+}
+
+function isLiveGuidelinesEnabled() {
+  const toggle = document.getElementById('liveGuidelineToggle');
+  return toggle ? toggle.checked : true;
+}
+
+function startRequestTimer(target) {
+  stopRequestTimer(target);
+  const start = performance.now();
+  const el = document.getElementById(`${target}Timer`);
+  if (el) el.textContent = '0.0 giây';
+  activeTimers[target] = setInterval(() => {
+    if (el) el.textContent = `${((performance.now() - start) / 1000).toFixed(1)} giây`;
+  }, 100);
+  return start;
+}
+
+function stopRequestTimer(target) {
+  if (activeTimers[target]) {
+    clearInterval(activeTimers[target]);
+    activeTimers[target] = null;
+  }
+}
+
+function abortActiveRequest(target) {
+  if (activeControllers[target]) {
+    activeControllers[target].abort();
+    activeControllers[target] = null;
+  }
+  stopRequestTimer(target);
+}
+
+function renderGroundingSources(containerId, sources, elapsedSec, usedWebSearch) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const unique = [];
+  const seen = new Set();
+  for (const s of sources || []) {
+    if (s?.uri && !seen.has(s.uri)) {
+      seen.add(s.uri);
+      unique.push(s);
+    }
+  }
+
+  const timeNote = elapsedSec
+    ? `<span class="text-xs text-slate-500">⚡ Hoàn tất trong <strong>${elapsedSec} giây</strong>${usedWebSearch ? ' • Đã đối chiếu cập nhật trực tuyến' : ''}</span>`
+    : '';
+
+  if (!unique.length) {
+    if (timeNote) {
+      el.classList.remove('hidden');
+      el.innerHTML = `<div class="flex items-center justify-between flex-wrap gap-2">${timeNote}</div>`;
+    } else {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+    }
+    return;
+  }
+
+  el.classList.remove('hidden');
+  el.innerHTML = `
+    <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+      <p class="font-bold text-[#0F4C81]">🌐 Nguồn cập nhật Y Dược &amp; Phác đồ trực tuyến:</p>
+      ${timeNote}
+    </div>
+    <div class="flex flex-wrap gap-2">
+      ${unique
+        .slice(0, 8)
+        .map(
+          (s) =>
+            `<a href="${escapeHtml(s.uri)}" target="_blank" rel="noopener noreferrer" class="source-chip">🔗 ${escapeHtml(s.title || s.uri)}</a>`
+        )
+        .join('')}
+    </div>`;
+}
 
 // Quản lý ảnh đính kèm (Dán Ctrl+V, Kéo thả, Chọn file, Chụp ảnh)
 function initGlobalPasteHandler() {
@@ -101,7 +194,7 @@ async function pasteImageFromClipboard(target) {
   }
 }
 
-function compressImageFile(file, maxDimension = 1600, quality = 0.85) {
+function compressImageFile(file, maxDimension = 1280, quality = 0.8) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
@@ -243,6 +336,8 @@ function updateApiBadge() {
 function openApiModal() {
   document.getElementById('apiKeyInput').value = localStorage.getItem('cdss_gemini_api_key') || '';
   document.getElementById('modelSelect').value = localStorage.getItem('cdss_gemini_model') || 'gemini-2.5-flash';
+  const speedEl = document.getElementById('speedModeSelect');
+  if (speedEl) speedEl.value = localStorage.getItem('cdss_speed_mode') || 'fast';
   const modal = document.getElementById('apiModal');
   modal.classList.remove('hidden');
   modal.classList.add('flex');
@@ -257,12 +352,14 @@ function closeApiModal() {
 function saveApiSettings() {
   const key = document.getElementById('apiKeyInput').value.trim();
   const model = document.getElementById('modelSelect').value;
+  const speedMode = document.getElementById('speedModeSelect')?.value || 'fast';
   if (!key) {
     alert('Vui lòng nhập mã Gemini API Key!');
     return;
   }
   localStorage.setItem('cdss_gemini_api_key', key);
   localStorage.setItem('cdss_gemini_model', model);
+  localStorage.setItem('cdss_speed_mode', speedMode);
   updateApiBadge();
   closeApiModal();
 }
@@ -317,10 +414,39 @@ function clearConsultForm() {
   clearAttachedImages('consult');
   document.getElementById('followUpBox').classList.add('hidden');
   document.getElementById('consultActions').classList.add('hidden');
+  document.getElementById('consultSources').classList.add('hidden');
 }
 
-// Hàm gọi Gemini API (Hỗ trợ cả văn bản & hình ảnh đa phương thức)
-async function callGeminiAPI(systemPrompt, userPrompt, images = []) {
+// Xây dựng thinkingBudget tối ưu để rút ngắn thời gian phản hồi từ vài phút xuống vài giây
+function buildGenerationConfig(model, maxOutputTokens, includeThinking = true) {
+  const speedMode = localStorage.getItem('cdss_speed_mode') || 'fast';
+  const config = {
+    temperature: 0.2,
+    maxOutputTokens
+  };
+
+  if (includeThinking && model.includes('2.5')) {
+    if (model.includes('pro')) {
+      // Gemini 2.5 Pro yêu cầu thinkingBudget >= 128; giới hạn nhỏ giúp nhanh gấp nhiều lần
+      config.thinkingConfig = { thinkingBudget: speedMode === 'deep' ? 2048 : 512 };
+    } else {
+      // Gemini 2.5 Flash / Flash-Lite: tắt thinkingBudget (0) ở chế độ nhanh -> phản hồi 2–8 giây
+      config.thinkingConfig = { thinkingBudget: speedMode === 'deep' ? 1024 : 0 };
+    }
+  }
+  return config;
+}
+
+// Hàm gọi Gemini API dạng Streaming SSE (Hiển thị trực tiếp từng dòng + Hỗ trợ Google Search Grounding)
+async function callGeminiAPIStream({
+  systemPrompt,
+  userPrompt,
+  images = [],
+  maxOutputTokens = 2600,
+  useSearch = true,
+  signal,
+  onChunk
+}) {
   const apiKey = localStorage.getItem('cdss_gemini_api_key');
   const model = localStorage.getItem('cdss_gemini_model') || 'gemini-2.5-flash';
 
@@ -339,24 +465,109 @@ async function callGeminiAPI(systemPrompt, userPrompt, images = []) {
     });
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+
+  let enableSearch = Boolean(useSearch);
+  let enableThinking = true;
+  let response = null;
+
+  // Thử gọi API kèm cơ chế tự động hạ cấp (fallback) an toàn nếu model/khóa không hỗ trợ Search hoặc thinkingConfig
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const body = {
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts }],
-      generationConfig: { temperature: 0.25 }
-    })
-  });
+      generationConfig: buildGenerationConfig(model, maxOutputTokens, enableThinking)
+    };
+    if (enableSearch) {
+      body.tools = [{ googleSearch: {} }];
+    }
 
-  if (!response.ok) {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal
+    });
+
+    if (response.ok) break;
+
     const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.error?.message || `Lỗi kết nối API (${response.status}). Kiểm tra lại API Key hoặc mạng.`);
+    const msg = errData.error?.message || '';
+    if (response.status === 400 && enableSearch && /search|tool|grounding/i.test(msg)) {
+      enableSearch = false;
+      continue;
+    }
+    if (response.status === 400 && enableThinking && /thinking/i.test(msg)) {
+      enableThinking = false;
+      continue;
+    }
+    throw new Error(msg || `Lỗi kết nối API (${response.status}). Kiểm tra lại API Key hoặc mạng.`);
   }
 
-  const data = await response.json();
-  return data.candidates?.[0]?.content?.parts?.[0]?.text || 'Không nhận được phản hồi từ AI.';
+  if (!response || !response.ok) {
+    throw new Error('Không thể kết nối tới Gemini API. Vui lòng kiểm tra lại API Key hoặc đổi model trong Cài đặt.');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let fullText = '';
+  const sources = [];
+
+  const processLine = (line) => {
+    if (!line.startsWith('data:')) return;
+    const jsonStr = line.slice(5).trim();
+    if (!jsonStr || jsonStr === '[DONE]') return;
+
+    try {
+      const parsed = JSON.parse(jsonStr);
+      const candidate = parsed.candidates?.[0];
+      const chunkParts = candidate?.content?.parts || [];
+      let added = false;
+      for (const p of chunkParts) {
+        if (p.text && !p.thought) {
+          fullText += p.text;
+          added = true;
+        }
+      }
+      const chunks = candidate?.groundingMetadata?.groundingChunks || [];
+      for (const c of chunks) {
+        if (c.web?.uri) {
+          sources.push({ uri: c.web.uri, title: c.web.title || c.web.uri });
+        }
+      }
+      if (added && onChunk) {
+        onChunk(fullText);
+      }
+    } catch {
+      // Bỏ qua dòng SSE chưa hoàn chỉnh
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() || '';
+    for (const line of lines) {
+      processLine(line);
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const line of buffer.split(/\r?\n/)) {
+      processLine(line);
+    }
+  }
+
+  if (!fullText.trim()) {
+    throw new Error('Không nhận được phản hồi từ AI. Vui lòng thử lại.');
+  }
+
+  return { text: fullText, sources, usedWebSearch: enableSearch };
 }
 
 // Phân tích Ca bệnh (Tab 1)
@@ -375,71 +586,124 @@ async function analyzeCase(additionalSymptoms = '') {
   }
 
   const isOnlyParaClinical = !symptoms && !additionalSymptoms;
+  const useSearch = isLiveGuidelinesEnabled();
+  const currentYear = new Date().getFullYear();
+
   const imageInstruction = images.length
     ? `\nQUY TẮC ĐỌC ẢNH ĐÍNH KÈM (${images.length} ảnh):
-- Trước tiên, tạo mục **## 0. Tóm tắt dữ liệu đọc từ ảnh đính kèm**: Trích xuất chính xác các chỉ số xét nghiệm bất thường (kèm giá trị tham chiếu nếu thấy), kết luận chẩn đoán hình ảnh, hoặc danh sách thuốc (tên biệt dược, hoạt chất gốc INN, hàm lượng, liều dùng) trên đơn thuốc / vỉ hộp thuốc.
-- Nếu ảnh là đơn thuốc hoặc vỉ thuốc, hãy kiểm tra thêm nguy cơ **trùng lặp hoạt chất**, **tương tác thuốc quan trọng** và tính hợp lý với bệnh cảnh.
-- Nếu chữ viết tay hoặc vùng ảnh nào bị mờ không chắc chắn, ghi rõ "(chữ mờ, cần bác sĩ đối chiếu lại)" — tuyệt đối không tự suy đoán sai số liệu.\n`
+- Trước tiên, tạo mục **## 0. Tóm tắt dữ liệu đọc từ ảnh đính kèm**: Trích xuất chính xác các chỉ số XN bất thường, kết luận CĐHA hoặc danh sách thuốc (biệt dược, hoạt chất INN, hàm lượng, liều) trên đơn/vỉ thuốc. Nếu có đơn thuốc, kiểm tra trùng lặp hoạt chất & tương tác quan trọng. Phần nào mờ ghi rõ "(chữ mờ, cần đối chiếu lại)".\n`
     : '';
 
-  const systemPrompt = `Bạn là Trợ lý Hỗ trợ Quyết định Lâm sàng (CDSS) chuyên sâu dành cho Bác sĩ và Dược sĩ tại Việt Nam, tuân thủ phác đồ Bộ Y tế Việt Nam, Dược thư Quốc gia và các hiệp hội quốc tế (WHO, ESC, ADA, GOLD).
-QUY TẮC TRÌNH BÀY THUỐC: Luôn lấy **Tên hoạt chất gốc (INN)** in đậm làm chính + *(Ví dụ biệt dược phổ biến tại VN)*, kèm nhóm dược lý, vai trò (First-line/Second-line), liều dùng chuẩn, chống chỉ định và cảnh báo tương tác thuốc. Cuối phần thuốc luôn có ghi chú: "Tên biệt dược chỉ mang tính chất minh họa phổ biến trên thị trường Việt Nam, không đại diện cho chỉ định thương mại độc quyền."
+  const updateInstruction = `TIÊU CHUẨN CẬP NHẬT (${currentYear}):
+- Tự động áp dụng tiêu chuẩn chẩn đoán và phác đồ điều trị MỚI NHẤT của **Bộ Y tế Việt Nam**, **Dược thư Quốc gia VN** và các hiệp hội quốc tế uy tín (**WHO, ESC, ADA, GOLD, GINA, KDIGO, AHA/ACC, IDSA, NCCN**).
+- Viết **súc tích, sắc nét, ưu tiên bảng biểu và gạch đầu dòng lâm sàng**, tránh giải thích lan man để bác sĩ đọc nhanh trong thực hành.`;
+
+  const systemPrompt = `Bạn là Trợ lý Hỗ trợ Quyết định Lâm sàng (CDSS) chuyên sâu dành cho Bác sĩ và Dược sĩ tại Việt Nam.
+${updateInstruction}
+QUY TẮC TRÌNH BÀY THUỐC: Luôn lấy **Tên hoạt chất gốc (INN)** in đậm + *(Ví dụ biệt dược phổ biến tại VN)*, kèm nhóm dược lý, vai trò (First-line/Second-line), liều chuẩn, chống chỉ định & tương tác. Cuối phần thuốc ghi chú: *"Tên biệt dược chỉ mang tính chất minh họa phổ biến trên thị trường Việt Nam, không đại diện cho chỉ định thương mại độc quyền."*
 ${imageInstruction}
 ${
   isOnlyParaClinical
-    ? `NGƯỜI DÙNG CHỈ NHẬP CẬN LÂM SÀNG / ẢNH CHỤP (CHƯA CÓ TRIỆU CHỨNG LÂM SÀNG). Bắt buộc xuất theo cấu trúc "PHỄU BIỆN LUẬN NGƯỢC 3 TẦNG":
-## Tầng 1: Nhóm nguyên nhân (Từ thường gặp đến ít gặp)
-Phân loại rõ theo cơ chế bệnh sinh để bác sĩ không bỏ sót chẩn đoán (đặc biệt nguyên nhân ác tính/cấp cứu).
-## Tầng 2: Gợi ý khai thác Lâm sàng & Xét nghiệm bổ sung
-Liệt kê các câu hỏi bệnh sử then chốt, triệu chứng thực thể cần khám và cận lâm sàng cần làm thêm để phân tách các nhóm nguyên nhân trên.
-## Tầng 3: 1–2 Hướng bệnh lý điển hình nhất tại Việt Nam & Phác đồ tham khảo ban đầu
-Khoanh vùng 1–2 bệnh cảnh hay gặp nhất kèm gợi ý điều trị (Thuốc, Dinh dưỡng, Nghỉ ngơi & Vận động) và điều kiện áp dụng.`
-    : `NGƯỜI DÙNG ĐÃ CUNG CẤP DỮ LIỆU LÂM SÀNG VÀ/HOẶC CẬN LÂM SÀNG. Xuất kết quả theo 4 mục chuẩn y khoa:
-> **CẢNH BÁO ĐỎ (RED FLAGS):** (Nếu có dấu hiệu cấp cứu nguy hiểm tính mạng, ghi rõ ngay tại đây; nếu chưa thấy dấu hiệu cấp cứu, ghi "Chưa ghi nhận dấu hiệu cấp cứu tối cấp trên dữ liệu hiện tại, cần theo dõi sát diễn tiến").
+    ? `NGƯỜI DÙNG CHỈ NHẬP CẬN LÂM SÀNG / ẢNH CHỤP (CHƯA CÓ TRIỆU CHỨNG LÂM SÀNG). Xuất súc tích theo "PHỄU BIỆN LUẬN NGƯỢC 3 TẦNG":
+## Tầng 1: Nhóm nguyên nhân (Thường gặp → Ít gặp / Cảnh báo)
+## Tầng 2: Gợi ý khai thác Lâm sàng & Xét nghiệm bổ sung (câu hỏi bệnh sử, dấu hiệu khám, XN khẳng định)
+## Tầng 3: 1–2 Hướng bệnh lý điển hình nhất tại Việt Nam & Phác đồ tham khảo ban đầu (Thuốc, Dinh dưỡng, Vận động)
+## ✨ Cập nhật Tiến bộ Y Dược & Tiêu chuẩn Chẩn đoán mới (VN & Quốc tế)
+Nêu ngắn gọn 2–3 điểm cập nhật đáng chú ý nhất (tiêu chuẩn chẩn đoán/phân độ mới, dấu ấn sinh học hoặc nhóm thuốc mới được khuyến cáo).`
+    : `NGƯỜI DÙNG ĐÃ CUNG CẤP DỮ LIỆU LÂM SÀNG VÀ/HOẶC CẬN LÂM SÀNG. Xuất súc tích theo 4 mục chuẩn y khoa:
+> **CẢNH BÁO ĐỎ (RED FLAGS):** (Ghi rõ dấu hiệu cấp cứu cần xử trí ngay nếu có; nếu chưa có ghi ngắn gọn 1 câu).
 ## 1. Chẩn đoán Sơ bộ (A)
-Nêu bệnh lý nghĩ tới nhiều nhất và giải thích sự tương hợp giữa triệu chứng, cơ địa và cận lâm sàng.
+Nêu bệnh lý nghĩ tới nhiều nhất, tiêu chuẩn chẩn đoán/phân độ áp dụng và sự tương hợp lâm sàng – cận lâm sàng.
 ## 2. Chẩn đoán Phân biệt (B, C)
-Liệt kê các bệnh lý dễ nhầm lẫn cùng tiêu chí / cận lâm sàng cần làm thêm để loại trừ.
+Liệt kê 2–3 bệnh dễ nhầm lẫn + XN/tiêu chí loại trừ ngắn gọn.
 ## 3. Phác đồ Điều trị Toàn diện
-### 3.1. Điều trị Dùng thuốc (Ưu tiên First-line & Thay thế Second-line)
-Trình bày dạng bảng gồm: Hoạt chất & Biệt dược tham khảo | Nhóm & Vai trò | Liều dùng tham khảo | Chống chỉ định & Tương tác cần lưu ý.
-### 3.2. Chế độ Dinh dưỡng Điều trị
-Nêu rõ thực phẩm nên tăng cường và thực phẩm cần kiêng khem.
-### 3.3. Chế độ Nghỉ ngơi & Vận động Phục hồi
-Hướng dẫn tư thế sinh hoạt, mức độ vận động phù hợp giai đoạn bệnh.`
+### 3.1. Điều trị Dùng thuốc (First-line & Second-line)
+Bảng gọn gồm: Hoạt chất & Biệt dược VN | Nhóm & Vai trò | Liều tham khảo | Chống chỉ định & Tương tác chính.
+### 3.2. Dinh dưỡng Điều trị & Nghỉ ngơi – Vận động Phục hồi
+Gạch đầu dòng ngắn gọn: thực phẩm nên ăn / cần kiêng; tư thế và mức độ vận động phù hợp.
+## 4. ✨ Cập nhật Tiến bộ Y Dược & Tiêu chuẩn mới (VN & Quốc tế)
+Tóm tắt 2–3 điểm cập nhật mới nhất từ hướng dẫn Bộ Y tế VN / Hội chuyên khoa quốc tế (thuốc thế hệ mới, mục tiêu điều trị hoặc tiêu chuẩn chẩn đoán mới).`
 }`;
 
   const userPrompt = `Dữ liệu bệnh nhân:
 - Tuổi: ${age || 'Chưa rõ'} | Giới: ${gender} | Cân nặng: ${weight ? weight + ' kg' : 'Chưa rõ'}
-- Tiền sử bệnh nền & Dị ứng: ${history || 'Chưa ghi nhận'}
-- Triệu chứng lâm sàng: ${symptoms || 'Không có (Chỉ có dữ liệu cận lâm sàng / ảnh đính kèm)'}
-- Triệu chứng bổ sung vừa khai thác: ${additionalSymptoms || 'Không có'}
-- Kết quả Cận lâm sàng nhập tay: ${labs || 'Không nhập tay'}
-- Ảnh đính kèm: ${images.length ? `${images.length} ảnh chụp phiếu xét nghiệm / CĐHA / đơn thuốc / vỉ hộp thuốc đi kèm` : 'Không có'}`;
+- Tiền sử & Dị ứng: ${history || 'Chưa ghi nhận'}
+- Lâm sàng: ${symptoms || 'Không có (Chỉ có dữ liệu cận lâm sàng / ảnh đính kèm)'}
+- Bổ sung vừa khai thác: ${additionalSymptoms || 'Không có'}
+- Cận lâm sàng nhập tay: ${labs || 'Không nhập tay'}
+- Ảnh đính kèm: ${images.length ? `${images.length} ảnh chụp phiếu XN / CĐHA / đơn thuốc / vỉ hộp thuốc` : 'Không có'}`;
 
   lastCaseContext = `${age ? age + 't ' : ''}${gender} - ${symptoms || additionalSymptoms || labs || `[${images.length} ảnh lâm sàng]`}`.slice(0, 65);
 
+  abortActiveRequest('consult');
+  const controller = new AbortController();
+  activeControllers.consult = controller;
+  const startTime = startRequestTimer('consult');
+
   const btn = document.getElementById('btnAnalyze');
+  const resultEl = document.getElementById('consultResult');
+  const statusEl = document.getElementById('consultStatusText');
   btn.disabled = true;
+  if (statusEl) {
+    statusEl.textContent = useSearch
+      ? 'Đang đối chiếu tiến bộ Y Dược & phác đồ mới nhất (VN & Quốc tế)...'
+      : 'Đang phân tích lâm sàng tốc độ cao...';
+  }
   document.getElementById('consultLoading').classList.remove('hidden');
-  document.getElementById('consultResult').classList.add('hidden');
   document.getElementById('consultActions').classList.add('hidden');
   document.getElementById('followUpBox').classList.add('hidden');
+  document.getElementById('consultSources').classList.add('hidden');
+  resultEl.innerHTML = '<p class="text-slate-400 italic">Đang nhận kết quả trực tiếp...</p>';
+
+  let renderTimer = null;
+  let latestText = '';
+  const scheduleRender = (text) => {
+    latestText = text;
+    if (!renderTimer) {
+      renderTimer = setTimeout(() => {
+        resultEl.innerHTML = marked.parse(latestText);
+        renderTimer = null;
+      }, 70);
+    }
+  };
 
   try {
-    const markdownText = await callGeminiAPI(systemPrompt, userPrompt, images);
-    lastRawMarkdown = markdownText;
-    document.getElementById('consultResult').innerHTML = marked.parse(markdownText);
+    const { text, sources, usedWebSearch } = await callGeminiAPIStream({
+      systemPrompt,
+      userPrompt,
+      images,
+      maxOutputTokens: 3000,
+      useSearch,
+      signal: controller.signal,
+      onChunk: scheduleRender
+    });
+    if (renderTimer) clearTimeout(renderTimer);
+    lastRawMarkdown = text;
+    resultEl.innerHTML = marked.parse(text);
+    const elapsedSec = ((performance.now() - startTime) / 1000).toFixed(1);
+    renderGroundingSources('consultSources', sources, elapsedSec, usedWebSearch);
     document.getElementById('consultActions').classList.remove('hidden');
     if (isOnlyParaClinical) {
       document.getElementById('followUpBox').classList.remove('hidden');
     }
   } catch (err) {
-    document.getElementById('consultResult').innerHTML = `<div class="p-4 bg-red-50 border border-red-300 text-red-800 rounded-xl font-medium">⚠️ ${escapeHtml(err.message)}</div>`;
+    if (renderTimer) clearTimeout(renderTimer);
+    if (err.name === 'AbortError') {
+      if (latestText) {
+        lastRawMarkdown = latestText;
+        resultEl.innerHTML = marked.parse(latestText) + '<p class="text-xs text-amber-700 mt-3 italic">⏹ Đã dừng theo yêu cầu của bác sĩ.</p>';
+        document.getElementById('consultActions').classList.remove('hidden');
+      } else {
+        resultEl.innerHTML = '<div class="p-4 bg-amber-50 border border-amber-300 text-amber-800 rounded-xl font-medium">⏹ Đã hủy yêu cầu phân tích.</div>';
+      }
+    } else {
+      resultEl.innerHTML = `<div class="p-4 bg-red-50 border border-red-300 text-red-800 rounded-xl font-medium">⚠️ ${escapeHtml(err.message)}</div>`;
+    }
   } finally {
     btn.disabled = false;
+    stopRequestTimer('consult');
+    activeControllers.consult = null;
     document.getElementById('consultLoading').classList.add('hidden');
-    document.getElementById('consultResult').classList.remove('hidden');
   }
 }
 
@@ -536,64 +800,118 @@ async function executeLookup() {
     return;
   }
   const type = document.querySelector('input[name="lookupType"]:checked').value;
+  const useSearch = isLiveGuidelinesEnabled();
+  const currentYear = new Date().getFullYear();
+
   const highlights = [];
   if (document.getElementById('filterElderly').checked) highlights.push('Người cao tuổi (>65 tuổi)');
   if (document.getElementById('filterRenal').checked) highlights.push('Bệnh nhân Suy thận (hiệu chỉnh theo eGFR/CrCl)');
   if (document.getElementById('filterHepatic').checked) highlights.push('Bệnh nhân Suy gan');
 
   const highlightPrompt = highlights.length
-    ? `**LƯU Ý ĐẶC BIỆT: Hãy bôi đậm và phân tích kỹ hiệu chỉnh liều / thận trọng cho nhóm: ${highlights.join(', ')}.**`
+    ? `**LƯU Ý ĐẶC BIỆT: Bôi đậm và phân tích rõ hiệu chỉnh liều / thận trọng cho nhóm: ${highlights.join(', ')}.**`
     : '';
 
   const systemPrompt =
     type === 'drug'
-      ? `Bạn là Dược sĩ Lâm sàng & Bác sĩ chuyên khoa. Hãy cung cấp thông tin chuẩn Dược thư Quốc gia Việt Nam.
+      ? `Bạn là Dược sĩ Lâm sàng & Bác sĩ chuyên khoa. Trả lời **súc tích, chuẩn xác, dạng gạch đầu dòng / bảng gọn** theo Dược thư Quốc gia Việt Nam, Bộ Y tế VN và cập nhật dược lý quốc tế mới nhất (${currentYear} - FDA/EMA/WHO).
 ${
   images.length
-    ? `NGƯỜI DÙNG CÓ ĐÍNH KÈM ${images.length} ẢNH (vỉ thuốc, hộp thuốc hoặc đơn thuốc):
-- Nếu là ảnh **1 loại thuốc (vỉ/hộp/lọ thuốc)**: Nhận diện chính xác Tên thương mại, Hoạt chất gốc (INN), Hàm lượng, Dạng bào chế in trên bao bì rồi trình bày đầy đủ 6 mục bên dưới.
-- Nếu là ảnh **ĐƠN THUỐC (nhiều loại thuốc)**:
-  1. Lập bảng nhận diện từng thuốc trong đơn: STT | Tên thuốc trên đơn & Hàm lượng | Hoạt chất gốc (INN) | Nhóm dược lý & Công dụng | Liều/Cách dùng trên đơn & Nhận xét.
-  2. Mục **Kiểm tra Tương tác thuốc & Trùng lặp hoạt chất** giữa các thuốc trong đơn (đánh dấu cảnh báo rõ nếu có).
-  3. Mục **Thận trọng & Hiệu chỉnh liều** (${highlightPrompt || 'lưu ý cho người cao tuổi, suy gan, suy thận'}).
-  4. Mục **Hướng dẫn uống thuốc an toàn cho bệnh nhân** (trước/sau ăn, thời điểm uống).
-- Nếu chữ viết tay hoặc tên thuốc trên ảnh bị mờ không đọc chắc chắn, ghi rõ "(chữ mờ, cần đối chiếu trực tiếp)".`
+    ? `NGƯỜI DÙNG ĐÍNH KÈM ${images.length} ẢNH (vỉ/hộp thuốc hoặc đơn thuốc):
+- Nếu là **1 thuốc (vỉ/hộp/lọ)**: Nhận diện Tên thương mại, Hoạt chất (INN), Hàm lượng, Dạng bào chế rồi xuất đúng 6 mục + mục cập nhật mới bên dưới.
+- Nếu là **ĐƠN THUỐC (nhiều thuốc)**:
+  1. Bảng nhận diện từng thuốc: STT | Tên thuốc & Hàm lượng | Hoạt chất (INN) | Công dụng chính | Liều trên đơn & Nhận xét.
+  2. **Kiểm tra Tương tác thuốc & Trùng lặp hoạt chất** trong đơn (cảnh báo rõ nếu có).
+  3. **Hiệu chỉnh liều & Lưu ý an toàn** (${highlightPrompt || 'người cao tuổi, suy gan, suy thận'}) + thời điểm uống (trước/sau ăn).
+- Chữ mờ ghi rõ "(chữ mờ, cần đối chiếu trực tiếp)".`
     : ''
 }
-Khi tra cứu 1 thuốc cụ thể, trình bày đúng 6 mục sau:
+Khi tra cứu 1 thuốc cụ thể, trình bày gọn sắc nét theo các mục sau:
 ## 1. Hoạt chất gốc (INN) & Biệt dược tham khảo
 In đậm **Tên hoạt chất gốc** + *(Ví dụ biệt dược phổ biến tại Việt Nam)*.
-## 2. Nhóm dược lý & Cơ chế tác dụng
+## 2. Nhóm dược lý & Cơ chế tác dụng (1–2 dòng)
 ## 3. Vai trò lâm sàng & Chỉ định chính
-## 4. Liều dùng tham khảo (Người lớn chuẩn, đường dùng, thời điểm uống)
+## 4. Liều dùng tham khảo (Người lớn chuẩn, đường dùng, trước/sau ăn)
 ## 5. Chống chỉ định & Thận trọng đặc biệt
 ${highlightPrompt}
 ## 6. Tương tác thuốc cần cảnh báo
+## 7. ✨ Cập nhật Dược lý mới (VN & Quốc tế)
+Tóm tắt 1–2 dòng tiến bộ mới nhất về chỉ định mở rộng, cảnh báo an toàn mới hoặc thuốc thế hệ thay thế (nếu có).
 Cuối cùng ghi chú: *"Tên biệt dược chỉ mang tính chất minh họa phổ biến trên thị trường Việt Nam, không đại diện cho chỉ định thương mại độc quyền."*`
-      : `Bạn là Bác sĩ Chuyên khoa. ${
+      : `Bạn là Bác sĩ Chuyên khoa. Trả lời **súc tích, sắc nét** theo hướng dẫn cập nhật MỚI NHẤT (${currentYear}) của **Bộ Y tế Việt Nam** và các hiệp hội quốc tế (**WHO, ESC, ADA, GOLD, GINA, KDIGO, AHA/ACC, NCCN**). ${
           images.length
-            ? `Trước tiên, hãy đọc và tóm tắt chính xác chẩn đoán / kết quả xét nghiệm / cận lâm sàng có trong ${images.length} ảnh đính kèm (nếu phần nào mờ hãy ghi chú rõ). Sau đó, `
-            : ''
-        }Hãy tóm tắt chuẩn mực Tiêu chuẩn Chẩn đoán và Phác đồ Điều trị bệnh lý được hỏi theo hướng dẫn Bộ Y tế Việt Nam và WHO/Hiệp hội chuyên khoa quốc tế (gồm: Đại cương & Nguyên nhân, Triệu chứng & Cận lâm sàng chẩn đoán, Phác đồ thuốc ưu tiên hoạt chất gốc + ví dụ biệt dược VN, Dinh dưỡng & Sinh hoạt).`;
+            ? `Trước tiên, tóm tắt chính xác kết quả/chẩn đoán từ ${images.length} ảnh đính kèm (phần mờ ghi rõ). Sau đó trình bày:`
+            : 'Trình bày ngắn gọn gồm:'
+        }
+## 1. Tiêu chuẩn Chẩn đoán & Phân độ mới nhất
+## 2. Phác đồ Điều trị chuẩn (Thuốc ưu tiên Hoạt chất INN + ví dụ biệt dược VN, bảng gọn)
+## 3. Dinh dưỡng & Sinh hoạt
+## 4. ✨ Tiến bộ Y Dược & Điểm mới cập nhật (VN & Quốc tế)`;
 
   const userPrompt = query
-    ? `Tra cứu: ${query}${images.length ? ` (kèm ${images.length} ảnh chụp đính kèm)` : ''}`
-    : `Hãy đọc và phân tích chi tiết ${images.length} ảnh chụp đính kèm.`;
+    ? `Tra cứu nhanh: ${query}${images.length ? ` (kèm ${images.length} ảnh đính kèm)` : ''}`
+    : `Đọc và phân tích nhanh ${images.length} ảnh chụp đính kèm.`;
+
+  abortActiveRequest('lookup');
+  const controller = new AbortController();
+  activeControllers.lookup = controller;
+  const startTime = startRequestTimer('lookup');
 
   const btn = document.getElementById('btnLookup');
+  const resultBox = document.getElementById('lookupResultBox');
+  const resultEl = document.getElementById('lookupResult');
+  const statusEl = document.getElementById('lookupStatusText');
+
   btn.disabled = true;
+  if (statusEl) {
+    statusEl.textContent = useSearch
+      ? 'Đang tra cứu nhanh & cập nhật tiêu chuẩn Y Dược mới nhất...'
+      : 'Đang tra cứu dược lý siêu tốc...';
+  }
   document.getElementById('lookupLoading').classList.remove('hidden');
-  document.getElementById('lookupResultBox').classList.add('hidden');
+  document.getElementById('lookupSources').classList.add('hidden');
+  resultBox.classList.remove('hidden');
+  resultEl.innerHTML = '<p class="text-slate-400 italic">Đang hiển thị kết quả trực tiếp...</p>';
+
+  let renderTimer = null;
+  let latestText = '';
+  const scheduleRender = (text) => {
+    latestText = text;
+    if (!renderTimer) {
+      renderTimer = setTimeout(() => {
+        resultEl.innerHTML = marked.parse(latestText);
+        renderTimer = null;
+      }, 70);
+    }
+  };
 
   try {
-    const res = await callGeminiAPI(systemPrompt, userPrompt, images);
-    document.getElementById('lookupResult').innerHTML = marked.parse(res);
-    document.getElementById('lookupResultBox').classList.remove('hidden');
+    const { text, sources, usedWebSearch } = await callGeminiAPIStream({
+      systemPrompt,
+      userPrompt,
+      images,
+      maxOutputTokens: 2000,
+      useSearch,
+      signal: controller.signal,
+      onChunk: scheduleRender
+    });
+    if (renderTimer) clearTimeout(renderTimer);
+    resultEl.innerHTML = marked.parse(text);
+    const elapsedSec = ((performance.now() - startTime) / 1000).toFixed(1);
+    renderGroundingSources('lookupSources', sources, elapsedSec, usedWebSearch);
   } catch (err) {
-    document.getElementById('lookupResult').innerHTML = `<div class="p-4 bg-red-50 border border-red-300 text-red-800 rounded-xl">⚠️ ${escapeHtml(err.message)}</div>`;
-    document.getElementById('lookupResultBox').classList.remove('hidden');
+    if (renderTimer) clearTimeout(renderTimer);
+    if (err.name === 'AbortError') {
+      resultEl.innerHTML = latestText
+        ? marked.parse(latestText) + '<p class="text-xs text-amber-700 mt-3 italic">⏹ Đã dừng theo yêu cầu.</p>'
+        : '<div class="p-4 bg-amber-50 border border-amber-300 text-amber-800 rounded-xl">⏹ Đã hủy tra cứu.</div>';
+    } else {
+      resultEl.innerHTML = `<div class="p-4 bg-red-50 border border-red-300 text-red-800 rounded-xl">⚠️ ${escapeHtml(err.message)}</div>`;
+    }
   } finally {
     btn.disabled = false;
+    stopRequestTimer('lookup');
+    activeControllers.lookup = null;
     document.getElementById('lookupLoading').classList.add('hidden');
   }
 }
