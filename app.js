@@ -7,6 +7,10 @@ if ('serviceWorker' in navigator) {
 
 let lastCaseContext = '';
 let lastRawMarkdown = '';
+let activeTab = 'consult';
+
+const MAX_IMAGES = { consult: 4, lookup: 3 };
+const attachedImages = { consult: [], lookup: [] };
 
 function escapeHtml(str) {
   return String(str)
@@ -20,7 +24,208 @@ function escapeHtml(str) {
 document.addEventListener('DOMContentLoaded', () => {
   updateApiBadge();
   renderSavedCases();
+  initDropZone('consultDropZone', 'consult');
+  initDropZone('lookupDropZone', 'lookup');
+  initGlobalPasteHandler();
 });
+
+// Quản lý ảnh đính kèm (Dán Ctrl+V, Kéo thả, Chọn file, Chụp ảnh)
+function initGlobalPasteHandler() {
+  document.addEventListener('paste', (event) => {
+    if (activeTab !== 'consult' && activeTab !== 'lookup') return;
+    const items = event.clipboardData?.items;
+    if (!items || !items.length) return;
+
+    const imageFiles = [];
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      handleImageFiles(imageFiles, activeTab);
+    }
+  });
+}
+
+function initDropZone(zoneId, target) {
+  const zone = document.getElementById(zoneId);
+  if (!zone) return;
+
+  ['dragenter', 'dragover'].forEach((evt) => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      zone.classList.add('drag-over');
+    });
+  });
+
+  ['dragleave', 'drop'].forEach((evt) => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      zone.classList.remove('drag-over');
+    });
+  });
+
+  zone.addEventListener('drop', (e) => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length) {
+      handleImageFiles(files, target);
+    }
+  });
+}
+
+async function pasteImageFromClipboard(target) {
+  if (!navigator.clipboard || !navigator.clipboard.read) {
+    alert('Trình duyệt hiện tại không hỗ trợ nút dán tự động.\nBác hãy bấm tổ hợp Ctrl + V trên bàn phím, hoặc bấm nút "Chọn ảnh" / "Chụp ảnh".');
+    return;
+  }
+  try {
+    const clipItems = await navigator.clipboard.read();
+    const files = [];
+    for (const item of clipItems) {
+      const imgType = item.types.find((t) => t.startsWith('image/'));
+      if (imgType) {
+        const blob = await item.getType(imgType);
+        files.push(new File([blob], `anh-dan-${Date.now()}.png`, { type: imgType }));
+      }
+    }
+    if (!files.length) {
+      alert('Không tìm thấy hình ảnh trong bộ nhớ tạm (Clipboard). Hãy sao chép ảnh trước khi bấm Dán!');
+      return;
+    }
+    await handleImageFiles(files, target);
+  } catch (err) {
+    alert('Không thể đọc bộ nhớ tạm do trình duyệt chưa cấp quyền. Bác hãy bấm tổ hợp Ctrl + V trực tiếp trên trang nhé!');
+  }
+}
+
+function compressImageFile(file, maxDimension = 1600, quality = 0.85) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
+    reader.onload = (e) => {
+      const origDataUrl = e.target.result;
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDimension || height > maxDimension) {
+          if (width >= height) {
+            height = Math.round((height * maxDimension) / width);
+            width = maxDimension;
+          } else {
+            width = Math.round((width * maxDimension) / height);
+            height = maxDimension;
+          }
+        }
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          const base64 = dataUrl.split(',')[1];
+          resolve({
+            mimeType: 'image/jpeg',
+            base64,
+            dataUrl,
+            sizeKB: Math.round((base64.length * 3) / 4 / 1024)
+          });
+        } catch {
+          const base64 = origDataUrl.split(',')[1];
+          resolve({
+            mimeType: file.type || 'image/jpeg',
+            base64,
+            dataUrl: origDataUrl,
+            sizeKB: Math.round((base64.length * 3) / 4 / 1024)
+          });
+        }
+      };
+      img.onerror = () => reject(new Error('Định dạng ảnh không hợp lệ.'));
+      img.src = origDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleImageFiles(fileList, target) {
+  const max = MAX_IMAGES[target] || 3;
+  const current = attachedImages[target];
+  const validFiles = Array.from(fileList).filter((f) => f.type && f.type.startsWith('image/'));
+
+  if (!validFiles.length) {
+    alert('Vui lòng chọn đúng tệp hình ảnh (JPG, PNG, WebP...).');
+    return;
+  }
+
+  const remaining = max - current.length;
+  if (remaining <= 0) {
+    alert(`Đã đạt giới hạn tối đa ${max} ảnh. Vui lòng xóa bớt ảnh cũ trước khi thêm mới.`);
+    return;
+  }
+
+  const toProcess = validFiles.slice(0, remaining);
+  if (validFiles.length > remaining) {
+    alert(`Chỉ giữ lại ${remaining} ảnh đầu tiên (tối đa ${max} ảnh).`);
+  }
+
+  for (const file of toProcess) {
+    try {
+      const processed = await compressImageFile(file);
+      current.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name || `Ảnh ${current.length + 1}`,
+        ...processed
+      });
+    } catch (err) {
+      alert(`Không thể xử lý ảnh "${file.name}": ${err.message}`);
+    }
+  }
+  renderImagePreviews(target);
+}
+
+function removeAttachedImage(target, id) {
+  attachedImages[target] = attachedImages[target].filter((img) => img.id !== id);
+  renderImagePreviews(target);
+}
+
+function clearAttachedImages(target) {
+  attachedImages[target] = [];
+  renderImagePreviews(target);
+}
+
+function renderImagePreviews(target) {
+  const container = document.getElementById(`${target}ImagePreview`);
+  if (!container) return;
+  const list = attachedImages[target];
+  if (!list.length) {
+    container.classList.add('hidden');
+    container.innerHTML = '';
+    return;
+  }
+
+  container.classList.remove('hidden');
+  container.innerHTML =
+    list
+      .map(
+        (img) => `
+      <div class="img-thumb-card shadow-xs">
+        <img src="${img.dataUrl}" alt="${escapeHtml(img.name)}" />
+        <button type="button" onclick="removeAttachedImage('${target}', '${img.id}')" title="Xóa ảnh này" class="absolute top-1 right-1 w-6 h-6 rounded-full bg-red-600/90 hover:bg-red-700 text-white text-xs font-bold flex items-center justify-center shadow cursor-pointer">×</button>
+        <div class="px-1.5 py-1 text-[11px] text-slate-600 truncate bg-white">${escapeHtml(img.name)} (${img.sizeKB} KB)</div>
+      </div>`
+      )
+      .join('') +
+    (list.length > 1
+      ? `<div class="col-span-full text-right">
+          <button type="button" onclick="clearAttachedImages('${target}')" class="text-xs text-red-600 hover:underline cursor-pointer">Xóa tất cả ảnh (${list.length})</button>
+        </div>`
+      : '');
+}
 
 // Quản lý API Key
 function updateApiBadge() {
@@ -64,6 +269,7 @@ function saveApiSettings() {
 
 // Chuyển Tab
 function switchTab(tabName) {
+  activeTab = tabName;
   document.querySelectorAll('.tab-section').forEach((el) => el.classList.add('hidden'));
   document.getElementById(`tab-${tabName}`).classList.remove('hidden');
 
@@ -79,6 +285,7 @@ function switchTab(tabName) {
 // Ca bệnh mẫu
 function loadDemoCase(num) {
   document.getElementById('followUpInput').value = '';
+  clearAttachedImages('consult');
   if (num === 1) {
     document.getElementById('ptAge').value = 68;
     document.getElementById('ptGender').value = 'Nam';
@@ -107,12 +314,13 @@ function clearConsultForm() {
   ['ptAge', 'ptWeight', 'ptHistory', 'ptSymptoms', 'ptLabs', 'followUpInput'].forEach((id) => {
     document.getElementById(id).value = '';
   });
+  clearAttachedImages('consult');
   document.getElementById('followUpBox').classList.add('hidden');
   document.getElementById('consultActions').classList.add('hidden');
 }
 
-// Hàm gọi Gemini API
-async function callGeminiAPI(systemPrompt, userPrompt) {
+// Hàm gọi Gemini API (Hỗ trợ cả văn bản & hình ảnh đa phương thức)
+async function callGeminiAPI(systemPrompt, userPrompt, images = []) {
   const apiKey = localStorage.getItem('cdss_gemini_api_key');
   const model = localStorage.getItem('cdss_gemini_model') || 'gemini-2.5-flash';
 
@@ -121,13 +329,23 @@ async function callGeminiAPI(systemPrompt, userPrompt) {
     throw new Error('Bạn chưa nhập Gemini API Key. Vui lòng cài đặt API Key để sử dụng.');
   }
 
+  const parts = [{ text: userPrompt }];
+  for (const img of images) {
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.base64
+      }
+    });
+  }
+
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      contents: [{ role: 'user', parts }],
       generationConfig: { temperature: 0.25 }
     })
   });
@@ -149,20 +367,27 @@ async function analyzeCase(additionalSymptoms = '') {
   const history = document.getElementById('ptHistory').value.trim();
   const symptoms = document.getElementById('ptSymptoms').value.trim();
   const labs = document.getElementById('ptLabs').value.trim();
+  const images = attachedImages.consult;
 
-  if (!symptoms && !labs) {
-    alert('Vui lòng nhập ít nhất Triệu chứng lâm sàng hoặc Kết quả Cận lâm sàng!');
+  if (!symptoms && !labs && !images.length) {
+    alert('Vui lòng nhập Triệu chứng, Kết quả Cận lâm sàng hoặc đính kèm ít nhất 1 ảnh chụp phiếu XN / đơn thuốc!');
     return;
   }
 
   const isOnlyParaClinical = !symptoms && !additionalSymptoms;
+  const imageInstruction = images.length
+    ? `\nQUY TẮC ĐỌC ẢNH ĐÍNH KÈM (${images.length} ảnh):
+- Trước tiên, tạo mục **## 0. Tóm tắt dữ liệu đọc từ ảnh đính kèm**: Trích xuất chính xác các chỉ số xét nghiệm bất thường (kèm giá trị tham chiếu nếu thấy), kết luận chẩn đoán hình ảnh, hoặc danh sách thuốc (tên biệt dược, hoạt chất gốc INN, hàm lượng, liều dùng) trên đơn thuốc / vỉ hộp thuốc.
+- Nếu ảnh là đơn thuốc hoặc vỉ thuốc, hãy kiểm tra thêm nguy cơ **trùng lặp hoạt chất**, **tương tác thuốc quan trọng** và tính hợp lý với bệnh cảnh.
+- Nếu chữ viết tay hoặc vùng ảnh nào bị mờ không chắc chắn, ghi rõ "(chữ mờ, cần bác sĩ đối chiếu lại)" — tuyệt đối không tự suy đoán sai số liệu.\n`
+    : '';
 
   const systemPrompt = `Bạn là Trợ lý Hỗ trợ Quyết định Lâm sàng (CDSS) chuyên sâu dành cho Bác sĩ và Dược sĩ tại Việt Nam, tuân thủ phác đồ Bộ Y tế Việt Nam, Dược thư Quốc gia và các hiệp hội quốc tế (WHO, ESC, ADA, GOLD).
 QUY TẮC TRÌNH BÀY THUỐC: Luôn lấy **Tên hoạt chất gốc (INN)** in đậm làm chính + *(Ví dụ biệt dược phổ biến tại VN)*, kèm nhóm dược lý, vai trò (First-line/Second-line), liều dùng chuẩn, chống chỉ định và cảnh báo tương tác thuốc. Cuối phần thuốc luôn có ghi chú: "Tên biệt dược chỉ mang tính chất minh họa phổ biến trên thị trường Việt Nam, không đại diện cho chỉ định thương mại độc quyền."
-
+${imageInstruction}
 ${
   isOnlyParaClinical
-    ? `NGƯỜI DÙNG CHỈ NHẬP CẬN LÂM SÀNG (CHƯA CÓ TRIỆU CHỨNG LÂM SÀNG). Bắt buộc xuất theo cấu trúc "PHỄU BIỆN LUẬN NGƯỢC 3 TẦNG":
+    ? `NGƯỜI DÙNG CHỈ NHẬP CẬN LÂM SÀNG / ẢNH CHỤP (CHƯA CÓ TRIỆU CHỨNG LÂM SÀNG). Bắt buộc xuất theo cấu trúc "PHỄU BIỆN LUẬN NGƯỢC 3 TẦNG":
 ## Tầng 1: Nhóm nguyên nhân (Từ thường gặp đến ít gặp)
 Phân loại rõ theo cơ chế bệnh sinh để bác sĩ không bỏ sót chẩn đoán (đặc biệt nguyên nhân ác tính/cấp cứu).
 ## Tầng 2: Gợi ý khai thác Lâm sàng & Xét nghiệm bổ sung
@@ -187,11 +412,12 @@ Hướng dẫn tư thế sinh hoạt, mức độ vận động phù hợp giai 
   const userPrompt = `Dữ liệu bệnh nhân:
 - Tuổi: ${age || 'Chưa rõ'} | Giới: ${gender} | Cân nặng: ${weight ? weight + ' kg' : 'Chưa rõ'}
 - Tiền sử bệnh nền & Dị ứng: ${history || 'Chưa ghi nhận'}
-- Triệu chứng lâm sàng: ${symptoms || 'Không có (Chỉ có dữ liệu cận lâm sàng)'}
+- Triệu chứng lâm sàng: ${symptoms || 'Không có (Chỉ có dữ liệu cận lâm sàng / ảnh đính kèm)'}
 - Triệu chứng bổ sung vừa khai thác: ${additionalSymptoms || 'Không có'}
-- Kết quả Cận lâm sàng (XN, X-quang, Siêu âm, MRI...): ${labs || 'Chưa có'}`;
+- Kết quả Cận lâm sàng nhập tay: ${labs || 'Không nhập tay'}
+- Ảnh đính kèm: ${images.length ? `${images.length} ảnh chụp phiếu xét nghiệm / CĐHA / đơn thuốc / vỉ hộp thuốc đi kèm` : 'Không có'}`;
 
-  lastCaseContext = `${age ? age + 't ' : ''}${gender} - ${symptoms || additionalSymptoms || labs}`.slice(0, 65);
+  lastCaseContext = `${age ? age + 't ' : ''}${gender} - ${symptoms || additionalSymptoms || labs || `[${images.length} ảnh lâm sàng]`}`.slice(0, 65);
 
   const btn = document.getElementById('btnAnalyze');
   btn.disabled = true;
@@ -201,7 +427,7 @@ Hướng dẫn tư thế sinh hoạt, mức độ vận động phù hợp giai 
   document.getElementById('followUpBox').classList.add('hidden');
 
   try {
-    const markdownText = await callGeminiAPI(systemPrompt, userPrompt);
+    const markdownText = await callGeminiAPI(systemPrompt, userPrompt, images);
     lastRawMarkdown = markdownText;
     document.getElementById('consultResult').innerHTML = marked.parse(markdownText);
     document.getElementById('consultActions').classList.remove('hidden');
@@ -303,8 +529,10 @@ function toggleDrugFilters() {
 
 async function executeLookup() {
   const query = document.getElementById('lookupQuery').value.trim();
-  if (!query) {
-    alert('Vui lòng nhập tên thuốc hoặc tên bệnh cần tra cứu!');
+  const images = attachedImages.lookup;
+
+  if (!query && !images.length) {
+    alert('Vui lòng nhập tên thuốc/tên bệnh hoặc dán/chọn ảnh vỉ thuốc, đơn thuốc cần tra cứu!');
     return;
   }
   const type = document.querySelector('input[name="lookupType"]:checked').value;
@@ -313,19 +541,44 @@ async function executeLookup() {
   if (document.getElementById('filterRenal').checked) highlights.push('Bệnh nhân Suy thận (hiệu chỉnh theo eGFR/CrCl)');
   if (document.getElementById('filterHepatic').checked) highlights.push('Bệnh nhân Suy gan');
 
+  const highlightPrompt = highlights.length
+    ? `**LƯU Ý ĐẶC BIỆT: Hãy bôi đậm và phân tích kỹ hiệu chỉnh liều / thận trọng cho nhóm: ${highlights.join(', ')}.**`
+    : '';
+
   const systemPrompt =
     type === 'drug'
-      ? `Bạn là Dược sĩ Lâm sàng & Bác sĩ chuyên khoa. Hãy cung cấp thông tin chuẩn Dược thư Quốc gia Việt Nam cho thuốc được hỏi theo đúng 6 mục sau:
+      ? `Bạn là Dược sĩ Lâm sàng & Bác sĩ chuyên khoa. Hãy cung cấp thông tin chuẩn Dược thư Quốc gia Việt Nam.
+${
+  images.length
+    ? `NGƯỜI DÙNG CÓ ĐÍNH KÈM ${images.length} ẢNH (vỉ thuốc, hộp thuốc hoặc đơn thuốc):
+- Nếu là ảnh **1 loại thuốc (vỉ/hộp/lọ thuốc)**: Nhận diện chính xác Tên thương mại, Hoạt chất gốc (INN), Hàm lượng, Dạng bào chế in trên bao bì rồi trình bày đầy đủ 6 mục bên dưới.
+- Nếu là ảnh **ĐƠN THUỐC (nhiều loại thuốc)**:
+  1. Lập bảng nhận diện từng thuốc trong đơn: STT | Tên thuốc trên đơn & Hàm lượng | Hoạt chất gốc (INN) | Nhóm dược lý & Công dụng | Liều/Cách dùng trên đơn & Nhận xét.
+  2. Mục **Kiểm tra Tương tác thuốc & Trùng lặp hoạt chất** giữa các thuốc trong đơn (đánh dấu cảnh báo rõ nếu có).
+  3. Mục **Thận trọng & Hiệu chỉnh liều** (${highlightPrompt || 'lưu ý cho người cao tuổi, suy gan, suy thận'}).
+  4. Mục **Hướng dẫn uống thuốc an toàn cho bệnh nhân** (trước/sau ăn, thời điểm uống).
+- Nếu chữ viết tay hoặc tên thuốc trên ảnh bị mờ không đọc chắc chắn, ghi rõ "(chữ mờ, cần đối chiếu trực tiếp)".`
+    : ''
+}
+Khi tra cứu 1 thuốc cụ thể, trình bày đúng 6 mục sau:
 ## 1. Hoạt chất gốc (INN) & Biệt dược tham khảo
 In đậm **Tên hoạt chất gốc** + *(Ví dụ biệt dược phổ biến tại Việt Nam)*.
 ## 2. Nhóm dược lý & Cơ chế tác dụng
 ## 3. Vai trò lâm sàng & Chỉ định chính
 ## 4. Liều dùng tham khảo (Người lớn chuẩn, đường dùng, thời điểm uống)
 ## 5. Chống chỉ định & Thận trọng đặc biệt
-${highlights.length ? `**LƯU Ý ĐẶC BIỆT: Hãy bôi đậm và phân tích kỹ hiệu chỉnh liều / thận trọng cho nhóm: ${highlights.join(', ')}.**` : ''}
+${highlightPrompt}
 ## 6. Tương tác thuốc cần cảnh báo
 Cuối cùng ghi chú: *"Tên biệt dược chỉ mang tính chất minh họa phổ biến trên thị trường Việt Nam, không đại diện cho chỉ định thương mại độc quyền."*`
-      : `Bạn là Bác sĩ Chuyên khoa. Hãy tóm tắt chuẩn mực Tiêu chuẩn Chẩn đoán và Phác đồ Điều trị bệnh lý được hỏi theo hướng dẫn Bộ Y tế Việt Nam và WHO/Hiệp hội chuyên khoa quốc tế (gồm: Đại cương & Nguyên nhân, Triệu chứng & Cận lâm sàng chẩn đoán, Phác đồ thuốc ưu tiên hoạt chất gốc + ví dụ biệt dược VN, Dinh dưỡng & Sinh hoạt).`;
+      : `Bạn là Bác sĩ Chuyên khoa. ${
+          images.length
+            ? `Trước tiên, hãy đọc và tóm tắt chính xác chẩn đoán / kết quả xét nghiệm / cận lâm sàng có trong ${images.length} ảnh đính kèm (nếu phần nào mờ hãy ghi chú rõ). Sau đó, `
+            : ''
+        }Hãy tóm tắt chuẩn mực Tiêu chuẩn Chẩn đoán và Phác đồ Điều trị bệnh lý được hỏi theo hướng dẫn Bộ Y tế Việt Nam và WHO/Hiệp hội chuyên khoa quốc tế (gồm: Đại cương & Nguyên nhân, Triệu chứng & Cận lâm sàng chẩn đoán, Phác đồ thuốc ưu tiên hoạt chất gốc + ví dụ biệt dược VN, Dinh dưỡng & Sinh hoạt).`;
+
+  const userPrompt = query
+    ? `Tra cứu: ${query}${images.length ? ` (kèm ${images.length} ảnh chụp đính kèm)` : ''}`
+    : `Hãy đọc và phân tích chi tiết ${images.length} ảnh chụp đính kèm.`;
 
   const btn = document.getElementById('btnLookup');
   btn.disabled = true;
@@ -333,7 +586,7 @@ Cuối cùng ghi chú: *"Tên biệt dược chỉ mang tính chất minh họa 
   document.getElementById('lookupResultBox').classList.add('hidden');
 
   try {
-    const res = await callGeminiAPI(systemPrompt, `Tra cứu: ${query}`);
+    const res = await callGeminiAPI(systemPrompt, userPrompt, images);
     document.getElementById('lookupResult').innerHTML = marked.parse(res);
     document.getElementById('lookupResultBox').classList.remove('hidden');
   } catch (err) {

@@ -4,8 +4,8 @@
 
 Ứng dụng Web đa nền tảng (PWA) gọn nhẹ (6 file tĩnh) hỗ trợ bác sĩ, dược sĩ và nhân viên y tế:
 
-- **Tab 1 — Hội chẩn Ca bệnh đa chuyên khoa:** Hỗ trợ cả dữ liệu kết hợp (Lâm sàng + Cận lâm sàng) lẫn trường hợp chỉ có Cận lâm sàng (**Phễu biện luận ngược 3 tầng** + ô tương tác bước 2 bổ sung triệu chứng). Có 3 ca bệnh mẫu, lưu lịch sử trên máy, sao chép và in/xuất PDF khổ A4.
-- **Tab 2 — Tra cứu nhanh Thuốc & Bệnh lý:** Chuẩn hóa tên hoạt chất gốc (INN) kèm ví dụ biệt dược phổ biến tại Việt Nam, lọc cảnh báo người cao tuổi (`>65t`), suy thận và suy gan.
+- **Tab 1 — Hội chẩn Ca bệnh đa chuyên khoa:** Hỗ trợ dữ liệu kết hợp (Lâm sàng + Cận lâm sàng), trường hợp chỉ có Cận lâm sàng (**Phễu biện luận ngược 3 tầng** + tương tác bước 2) và **dán (`Ctrl+V`) / kéo thả / chụp ảnh trực tiếp** phiếu xét nghiệm, kết quả CĐHA, đơn thuốc, vỉ hộp thuốc (tối đa 4 ảnh, tự động nén tối ưu cho di động).
+- **Tab 2 — Tra cứu nhanh Thuốc & Bệnh lý:** Chuẩn hóa tên hoạt chất gốc (INN) kèm ví dụ biệt dược phổ biến tại Việt Nam, lọc cảnh báo người cao tuổi (`>65t`), suy thận, suy gan; hỗ trợ **dán / chụp ảnh vỉ hộp thuốc hoặc đơn thuốc** để nhận diện hoạt chất và kiểm tra tương tác thuốc trong đơn.
 - **Tab 3 — Công cụ Tính toán Lâm sàng (Offline):** Tính eGFR (CKD-EPI 2021), BMI & cân nặng lý tưởng chuẩn Châu Á (IDI & WPRO), tính liều dùng theo cân nặng và quy đổi 2 chiều đơn vị xét nghiệm (Glucose, Creatinin, Cholesterol, Triglycerid).
 
 ## Bảo mật API Key

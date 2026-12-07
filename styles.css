@@ -78,6 +78,27 @@
   color: #0f172a;
 }
 
+/* Hiệu ứng kéo thả ảnh */
+.drop-zone.drag-over {
+  border-color: #0f4c81 !important;
+  background-color: #e0f2fe !important;
+}
+
+.img-thumb-card {
+  position: relative;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+}
+
+.img-thumb-card img {
+  width: 100%;
+  height: 84px;
+  object-fit: cover;
+  display: block;
+}
+
 /* Định dạng in ấn khổ A4 sạch đẹp */
 @media print {
   .no-print {

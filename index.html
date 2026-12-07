@@ -111,9 +111,36 @@
             <textarea id="ptSymptoms" rows="3" placeholder="VD: Khó thở khi gắng sức, ho khan về đêm, phù nhẹ 2 mắt cá chân..." class="w-full border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0F4C81]"></textarea>
           </div>
 
-          <div class="mb-4">
+          <div class="mb-3">
             <label for="ptLabs" class="block text-sm font-semibold mb-1">Kết quả Cận lâm sàng (XN máu, X-quang, Siêu âm, CT, MRI...)</label>
             <textarea id="ptLabs" rows="4" placeholder="VD: X-quang tim phổi: bóng tim to, mờ đáy phổi phải, tù góc sườn hoành. NT-proBNP: 1850 pg/mL..." class="w-full border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0F4C81]"></textarea>
+          </div>
+
+          <!-- Đính kèm / Dán ảnh phiếu XN, đơn thuốc, vỉ hộp thuốc -->
+          <div class="mb-4">
+            <div class="flex items-center justify-between mb-1">
+              <label class="block text-sm font-semibold">📸 Ảnh chụp Phiếu XN / Đơn thuốc / Vỉ hộp thuốc</label>
+              <span class="text-xs text-slate-500">Tối đa 4 ảnh</span>
+            </div>
+            <div id="consultDropZone" class="drop-zone border-2 border-dashed border-sky-300 bg-sky-50/50 hover:bg-sky-50 rounded-xl p-3 text-center transition">
+              <p class="text-xs md:text-sm text-slate-600 mb-2">
+                Bấm <strong>Ctrl + V</strong> để dán ảnh chụp màn hình/Zalo, kéo thả ảnh vào đây hoặc chọn từ máy:
+              </p>
+              <div class="flex flex-wrap justify-center gap-2">
+                <label class="bg-white hover:bg-sky-100 text-[#0F4C81] border border-sky-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
+                  🖼️ Chọn ảnh từ máy
+                  <input id="consultImageInput" type="file" accept="image/*" multiple class="hidden" onchange="handleImageFiles(this.files, 'consult'); this.value='';" />
+                </label>
+                <label class="bg-teal-600 hover:bg-teal-700 text-white text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
+                  📷 Chụp ảnh
+                  <input id="consultCameraInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageFiles(this.files, 'consult'); this.value='';" />
+                </label>
+                <button type="button" onclick="pasteImageFromClipboard('consult')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+                  📋 Dán ảnh
+                </button>
+              </div>
+              <div id="consultImagePreview" class="hidden mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-left"></div>
+            </div>
           </div>
 
           <button id="btnAnalyze" onclick="analyzeCase()" class="w-full bg-[#0F4C81] hover:bg-sky-800 disabled:opacity-60 text-white font-bold py-3 px-4 rounded-xl shadow transition flex items-center justify-center gap-2 text-lg cursor-pointer">
@@ -210,11 +237,35 @@
           </div>
         </div>
 
-        <div class="flex flex-col sm:flex-row gap-3">
-          <input id="lookupQuery" type="text" placeholder="Nhập tên hoạt chất (VD: Clopidogrel, Perindopril) hoặc tên bệnh..." class="flex-1 border border-slate-300 rounded-xl px-4 py-3 text-base focus:outline-none focus:border-[#0F4C81]" onkeydown="if(event.key==='Enter') executeLookup()" />
+        <div class="flex flex-col sm:flex-row gap-3 mb-4">
+          <input id="lookupQuery" type="text" placeholder="Nhập tên hoạt chất (VD: Clopidogrel), tên bệnh — hoặc dán ảnh vỉ thuốc/đơn thuốc bên dưới..." class="flex-1 border border-slate-300 rounded-xl px-4 py-3 text-base focus:outline-none focus:border-[#0F4C81]" onkeydown="if(event.key==='Enter') executeLookup()" />
           <button id="btnLookup" onclick="executeLookup()" class="bg-[#0F4C81] hover:bg-sky-800 disabled:opacity-60 text-white font-bold px-6 py-3 rounded-xl shadow cursor-pointer">
             Tra cứu ngay
           </button>
+        </div>
+
+        <!-- Đính kèm / Dán ảnh vỉ thuốc, hộp thuốc, đơn thuốc -->
+        <div id="lookupDropZone" class="drop-zone border-2 border-dashed border-teal-300 bg-teal-50/40 hover:bg-teal-50/70 rounded-xl p-3.5 text-center transition">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <p class="text-xs md:text-sm font-semibold text-teal-900">
+              📸 Nhận diện nhanh từ ảnh chụp vỉ/hộp thuốc, đơn thuốc, phiếu kết quả (bấm <strong>Ctrl + V</strong> để dán nhanh)
+            </p>
+            <span class="text-xs text-slate-500">Tối đa 3 ảnh</span>
+          </div>
+          <div class="flex flex-wrap justify-center sm:justify-start gap-2">
+            <label class="bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
+              🖼️ Chọn ảnh
+              <input id="lookupImageInput" type="file" accept="image/*" multiple class="hidden" onchange="handleImageFiles(this.files, 'lookup'); this.value='';" />
+            </label>
+            <label class="bg-teal-600 hover:bg-teal-700 text-white text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer shadow-xs">
+              📷 Chụp vỉ / đơn thuốc
+              <input id="lookupCameraInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageFiles(this.files, 'lookup'); this.value='';" />
+            </label>
+            <button type="button" onclick="pasteImageFromClipboard('lookup')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs md:text-sm font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+              📋 Dán ảnh từ bộ nhớ tạm
+            </button>
+          </div>
+          <div id="lookupImagePreview" class="hidden mt-3 grid grid-cols-2 sm:grid-cols-3 gap-2 text-left"></div>
         </div>
       </div>
 
